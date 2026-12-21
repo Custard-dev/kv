@@ -1,0 +1,128 @@
+package main
+
+import (
+	"errors"
+	"sync"
+	"time"
+)
+
+var (
+	errNotFound  = errors.New("key not found")
+	errStoreFull = errors.New("store capacity reached")
+)
+
+type entry struct {
+	value     string
+	expiresAt time.Time
+}
+
+func (e entry) expired(now time.Time) bool {
+	return !e.expiresAt.IsZero() && !now.Before(e.expiresAt)
+}
+
+type item struct {
+	Key       string     `json:"key"`
+	Value     string     `json:"value"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+type store struct {
+	mu      sync.RWMutex
+	items   map[string]entry
+	maxKeys int
+	now     func() time.Time
+}
+
+func newStore(maxKeys int, now func() time.Time) *store {
+	if now == nil {
+		now = time.Now
+	}
+	return &store{
+		items:   make(map[string]entry),
+		maxKeys: maxKeys,
+		now:     now,
+	}
+}
+
+func (s *store) Get(key string) (item, error) {
+	now := s.now()
+
+	s.mu.RLock()
+	e, ok := s.items[key]
+	s.mu.RUnlock()
+	if !ok {
+		return item{}, errNotFound
+	}
+	if e.expired(now) {
+		s.mu.Lock()
+		if cur, exists := s.items[key]; exists && cur.expired(now) {
+			delete(s.items, key)
+		}
+		s.mu.Unlock()
+		return item{}, errNotFound
+	}
+
+	return toItem(key, e), nil
+}
+
+func (s *store) Set(key, value string, ttl time.Duration) (item, bool, error) {
+	now := s.now()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, existed := s.items[key]
+	if existed && s.items[key].expired(now) {
+		existed = false
+	}
+
+	if !existed && s.maxKeys > 0 && len(s.items) >= s.maxKeys {
+		s.purgeExpiredLocked(now)
+		if len(s.items) >= s.maxKeys {
+			return item{}, false, errStoreFull
+		}
+	}
+
+	var exp time.Time
+	if ttl > 0 {
+		exp = now.Add(ttl)
+	}
+	e := entry{value: value, expiresAt: exp}
+	s.items[key] = e
+
+	return toItem(key, e), !existed, nil
+}
+
+func (s *store) Delete(key string) error {
+	now := s.now()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e, ok := s.items[key]
+	if !ok {
+		return errNotFound
+	}
+	delete(s.items, key)
+	if e.expired(now) {
+		return errNotFound
+	}
+	return nil
+}
+
+func (s *store) purgeExpiredLocked(now time.Time) {
+	for k, e := range s.items {
+		if e.expired(now) {
+			delete(s.items, k)
+		}
+	}
+}
+
+func toItem(key string, e entry) item {
+	it := item{Key: key, Value: e.value}
+	if !e.expiresAt.IsZero() {
+		t := e.expiresAt.UTC()
+		it.ExpiresAt = &t
+	}
+	return it
+}
