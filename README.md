@@ -10,6 +10,8 @@ In-memory key-value HTTP API server written with the Go standard library. Suppor
 go run .
 ```
 
+Prebuilt binaries are on [Releases](https://github.com/Custard-dev/kv/releases).
+
 Options:
 
 | Flag | Default | Description |
