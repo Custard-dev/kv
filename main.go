@@ -35,6 +35,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, ready c
 	addr := fs.String("addr", ":8080", "listen address")
 	maxKeys := fs.Int("max-keys", 10000, "maximum number of keys (0 for unlimited)")
 	maxBody := fs.Int64("max-body", 64<<10, "maximum request body size in bytes")
+	gcInterval := fs.Duration("gc-interval", time.Minute, "expired key cleanup interval (0 to disable)")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 5*time.Second, "graceful shutdown timeout")
 	showVersion := fs.Bool("version", false, "print version and exit")
 
@@ -51,6 +52,10 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, ready c
 	}
 	if *maxBody <= 0 {
 		fmt.Fprintln(stderr, "kv: -max-body must be > 0")
+		return 2
+	}
+	if *gcInterval < 0 {
+		fmt.Fprintln(stderr, "kv: -gc-interval must be >= 0")
 		return 2
 	}
 	if *shutdownTimeout <= 0 {
@@ -79,6 +84,30 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, ready c
 
 	if ready != nil {
 		ready <- ln.Addr().String()
+	}
+
+	if *gcInterval > 0 {
+		gcCtx, cancelGC := context.WithCancel(context.Background())
+		gcDone := make(chan struct{})
+		go func() {
+			defer close(gcDone)
+			ticker := time.NewTicker(*gcInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-gcCtx.Done():
+					return
+				case <-ticker.C:
+					if n := st.PurgeExpired(); n > 0 {
+						logger.Info("purged expired keys", "count", n)
+					}
+				}
+			}
+		}()
+		defer func() {
+			cancelGC()
+			<-gcDone
+		}()
 	}
 
 	errCh := make(chan error, 1)

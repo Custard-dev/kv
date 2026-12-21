@@ -17,6 +17,7 @@ Options:
 | `-addr` | `:8080` | Listen address |
 | `-max-keys` | `10000` | Maximum number of keys (`0` for unlimited) |
 | `-max-body` | `65536` | Maximum request body size in bytes |
+| `-gc-interval` | `1m` | Expired key cleanup interval (`0` to disable) |
 | `-shutdown-timeout` | `5s` | Graceful shutdown timeout |
 | `-version` | `false` | Print version and exit |
 

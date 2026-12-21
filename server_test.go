@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -271,6 +272,39 @@ func TestConcurrentAccess(t *testing.T) {
 	}
 }
 
+func TestPurgeExpired(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := newFakeClock(base)
+	st := newStore(10, clk.Now)
+
+	if _, _, err := st.Set("short", "1", 5*time.Second); err != nil {
+		t.Fatalf("Set short: %v", err)
+	}
+	if _, _, err := st.Set("long", "2", 30*time.Second); err != nil {
+		t.Fatalf("Set long: %v", err)
+	}
+	if _, _, err := st.Set("forever", "3", 0); err != nil {
+		t.Fatalf("Set forever: %v", err)
+	}
+
+	clk.Advance(10 * time.Second)
+	if n := st.PurgeExpired(); n != 1 {
+		t.Fatalf("PurgeExpired = %d, want 1", n)
+	}
+	if n := st.PurgeExpired(); n != 0 {
+		t.Fatalf("second PurgeExpired = %d, want 0", n)
+	}
+	if _, err := st.Get("short"); !errors.Is(err, errNotFound) {
+		t.Fatalf("Get short err = %v, want errNotFound", err)
+	}
+	if _, err := st.Get("long"); err != nil {
+		t.Fatalf("Get long err = %v, want nil", err)
+	}
+	if _, err := st.Get("forever"); err != nil {
+		t.Fatalf("Get forever err = %v, want nil", err)
+	}
+}
+
 func TestRunVersionAndFlags(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := run(context.Background(), []string{"-version"}, &out, &errBuf); code != 0 {
@@ -280,7 +314,7 @@ func TestRunVersionAndFlags(t *testing.T) {
 		t.Fatalf("version output = %q, want %q", out.String(), version)
 	}
 
-	for _, args := range [][]string{{"-max-keys", "-1"}, {"-max-body", "0"}, {"-shutdown-timeout", "0s"}} {
+	for _, args := range [][]string{{"-max-keys", "-1"}, {"-max-body", "0"}, {"-gc-interval", "-1s"}, {"-shutdown-timeout", "0s"}} {
 		errBuf.Reset()
 		if code := run(context.Background(), args, &out, &errBuf); code != 2 {
 			t.Fatalf("run %v code = %d, want 2", args, code)

@@ -110,12 +110,22 @@ func (s *store) Delete(key string) error {
 	return nil
 }
 
-func (s *store) purgeExpiredLocked(now time.Time) {
+func (s *store) PurgeExpired() int {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.purgeExpiredLocked(now)
+}
+
+func (s *store) purgeExpiredLocked(now time.Time) int {
+	removed := 0
 	for k, e := range s.items {
 		if e.expired(now) {
 			delete(s.items, k)
+			removed++
 		}
 	}
+	return removed
 }
 
 func toItem(key string, e entry) item {
