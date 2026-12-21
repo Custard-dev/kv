@@ -39,6 +39,14 @@ curl -X PUT http://localhost:8080/v1/keys/greeting \
 
 Returns `201 Created` for a new key and `200 OK` when updating an existing key. `ttl` is optional and accepts Go duration strings (`30s`, `5m`, `1h`).
 
+### List keys
+
+```sh
+curl 'http://localhost:8080/v1/keys?prefix=user:'
+```
+
+Returns sorted, non-expired keys as JSON (`{"keys":["user:1","user:2"]}`). `prefix` is optional.
+
 ### Get a key
 
 ```sh

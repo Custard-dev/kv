@@ -31,6 +31,7 @@ func newServer(st *store, logger *slog.Logger, maxBody int64) *server {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /v1/keys", s.handleList)
 	mux.HandleFunc("GET /v1/keys/{key}", s.handleGet)
 	mux.HandleFunc("PUT /v1/keys/{key}", s.handlePut)
 	mux.HandleFunc("DELETE /v1/keys/{key}", s.handleDelete)
@@ -45,6 +46,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *server) handleList(w http.ResponseWriter, r *http.Request) {
+	prefix := r.URL.Query().Get("prefix")
+	writeJSON(w, http.StatusOK, map[string][]string{"keys": s.store.Keys(prefix)})
 }
 
 func (s *server) handleGet(w http.ResponseWriter, r *http.Request) {

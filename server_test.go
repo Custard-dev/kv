@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -124,6 +125,63 @@ func TestTTLExpiration(t *testing.T) {
 	clk.Advance(1 * time.Second)
 	if rec := doRequest(srv, http.MethodGet, "/v1/keys/session", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("GET after expiry status = %d, want 404", rec.Code)
+	}
+}
+
+func TestListKeys(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := newFakeClock(base)
+	srv := newServer(newStore(10, clk.Now), nil, 1024)
+
+	rec := doRequest(srv, http.MethodGet, "/v1/keys", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty GET /v1/keys status = %d, want 200", rec.Code)
+	}
+	if strings.TrimSpace(rec.Body.String()) != `{"keys":[]}` {
+		t.Fatalf("empty body = %q, want %q", rec.Body.String(), `{"keys":[]}`)
+	}
+
+	for _, tc := range []struct {
+		key  string
+		body string
+	}{
+		{"user:2", `{"value":"b"}`},
+		{"user:1", `{"value":"a"}`},
+		{"user:old", `{"value":"x","ttl":"5s"}`},
+		{"session:1", `{"value":"s"}`},
+	} {
+		if rec := doRequest(srv, http.MethodPut, "/v1/keys/"+tc.key, tc.body); rec.Code != http.StatusCreated {
+			t.Fatalf("PUT %s status = %d, want 201", tc.key, rec.Code)
+		}
+	}
+
+	clk.Advance(10 * time.Second)
+
+	decodeKeys := func(target string) []string {
+		t.Helper()
+		rec := doRequest(srv, http.MethodGet, target, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", target, rec.Code)
+		}
+		var body struct {
+			Keys []string `json:"keys"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+			t.Fatalf("decode %s: %v", target, err)
+		}
+		return body.Keys
+	}
+
+	got := decodeKeys("/v1/keys")
+	want := []string{"session:1", "user:1", "user:2"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("keys = %v, want %v", got, want)
+	}
+
+	gotPrefix := decodeKeys("/v1/keys?prefix=user:")
+	wantPrefix := []string{"user:1", "user:2"}
+	if !slices.Equal(gotPrefix, wantPrefix) {
+		t.Fatalf("prefix keys = %v, want %v", gotPrefix, wantPrefix)
 	}
 }
 

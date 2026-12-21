@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -108,6 +110,26 @@ func (s *store) Delete(key string) error {
 		return errNotFound
 	}
 	return nil
+}
+
+func (s *store) Keys(prefix string) []string {
+	now := s.now()
+
+	s.mu.RLock()
+	keys := make([]string, 0)
+	for k, e := range s.items {
+		if e.expired(now) {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	s.mu.RUnlock()
+
+	slices.Sort(keys)
+	return keys
 }
 
 func (s *store) PurgeExpired() int {
