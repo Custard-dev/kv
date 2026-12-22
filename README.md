@@ -24,6 +24,7 @@ Options:
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-addr` | `:8080` | Listen address |
+| `-data-file` | `""` | Path to JSON snapshot file loaded on startup and saved on shutdown |
 | `-max-keys` | `10000` | Maximum number of keys (`0` for unlimited) |
 | `-max-body` | `65536` | Maximum request body size in bytes |
 | `-gc-interval` | `1m` | Expired key cleanup interval (`0` to disable) |

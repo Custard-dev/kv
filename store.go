@@ -1,7 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -148,6 +152,84 @@ func (s *store) purgeExpiredLocked(now time.Time) int {
 		}
 	}
 	return removed
+}
+
+type snapshotEntry struct {
+	Value     string    `json:"value"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+}
+
+func (s *store) Load(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+
+	var raw map[string]snapshotEntry
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	now := s.now()
+	loaded := make(map[string]entry, len(raw))
+	for k, se := range raw {
+		e := entry{value: se.Value, expiresAt: se.ExpiresAt}
+		if e.expired(now) {
+			continue
+		}
+		loaded[k] = e
+	}
+
+	if s.maxKeys > 0 && len(loaded) > s.maxKeys {
+		return errStoreFull
+	}
+
+	s.mu.Lock()
+	s.items = loaded
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *store) Save(path string) error {
+	now := s.now()
+
+	s.mu.RLock()
+	snap := make(map[string]snapshotEntry, len(s.items))
+	for k, e := range s.items {
+		if e.expired(now) {
+			continue
+		}
+		snap[k] = snapshotEntry{Value: e.value, ExpiresAt: e.expiresAt.UTC()}
+	}
+	s.mu.RUnlock()
+
+	data, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".kv-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 func toItem(key string, e entry) item {

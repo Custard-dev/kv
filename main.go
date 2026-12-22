@@ -33,6 +33,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, ready c
 	fs.SetOutput(stderr)
 
 	addr := fs.String("addr", ":8080", "listen address")
+	dataFile := fs.String("data-file", "", "path to JSON snapshot file for persistence (optional)")
 	maxKeys := fs.Int("max-keys", 10000, "maximum number of keys (0 for unlimited)")
 	maxBody := fs.Int64("max-body", 64<<10, "maximum request body size in bytes")
 	gcInterval := fs.Duration("gc-interval", time.Minute, "expired key cleanup interval (0 to disable)")
@@ -65,6 +66,12 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, ready c
 
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	st := newStore(*maxKeys, time.Now)
+	if *dataFile != "" {
+		if err := st.Load(*dataFile); err != nil {
+			logger.Error("load failed", "path", *dataFile, "error", err)
+			return 1
+		}
+	}
 	handler := newServer(st, logger, *maxBody)
 
 	srv := &http.Server{
@@ -137,6 +144,13 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, ready c
 		if err := <-errCh; err != nil {
 			logger.Error("server error", "error", err)
 			return 1
+		}
+		if *dataFile != "" {
+			if err := st.Save(*dataFile); err != nil {
+				logger.Error("save failed", "path", *dataFile, "error", err)
+				return 1
+			}
+			logger.Info("saved snapshot", "path", *dataFile)
 		}
 		return 0
 	}

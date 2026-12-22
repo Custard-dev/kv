@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -418,5 +420,118 @@ func TestRunGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("server did not shut down in time")
+	}
+}
+
+func TestPersistence(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := newFakeClock(base)
+	path := filepath.Join(t.TempDir(), "data.json")
+
+	st := newStore(10, clk.Now)
+	if err := st.Load(path); err != nil {
+		t.Fatalf("Load missing file: %v", err)
+	}
+	if _, _, err := st.Set("keep", "v1", 0); err != nil {
+		t.Fatalf("Set keep: %v", err)
+	}
+	if _, _, err := st.Set("ttl", "v2", 30*time.Second); err != nil {
+		t.Fatalf("Set ttl: %v", err)
+	}
+	if _, _, err := st.Set("expired", "v3", 5*time.Second); err != nil {
+		t.Fatalf("Set expired: %v", err)
+	}
+
+	clk.Advance(10 * time.Second)
+	if err := st.Save(path); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	loaded := newStore(10, clk.Now)
+	if err := loaded.Load(path); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := loaded.Keys(""); !slices.Equal(got, []string{"keep", "ttl"}) {
+		t.Fatalf("loaded keys = %v, want [keep ttl]", got)
+	}
+	it, err := loaded.Get("ttl")
+	if err != nil || it.Value != "v2" || it.ExpiresAt == nil || !it.ExpiresAt.Equal(base.Add(30*time.Second)) {
+		t.Fatalf("loaded ttl = %+v, err = %v", it, err)
+	}
+
+	tooSmall := newStore(1, clk.Now)
+	if err := tooSmall.Load(path); !errors.Is(err, errStoreFull) {
+		t.Fatalf("Load over capacity err = %v, want errStoreFull", err)
+	}
+
+	badPath := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(badPath, []byte("{bad"), 0o600); err != nil {
+		t.Fatalf("WriteFile bad.json: %v", err)
+	}
+	if err := loaded.Load(badPath); err == nil {
+		t.Fatal("Load invalid JSON: want error, got nil")
+	}
+}
+
+func TestRunDataFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kv.json")
+
+	start := func(ctx context.Context) (string, <-chan int, *bytes.Buffer) {
+		t.Helper()
+		ready := make(chan string, 1)
+		done := make(chan int, 1)
+		var out, errBuf bytes.Buffer
+		go func() {
+			done <- serve(ctx, []string{"-addr", "127.0.0.1:0", "-data-file", path}, &out, &errBuf, ready)
+		}()
+		select {
+		case addr := <-ready:
+			return addr, done, &errBuf
+		case <-time.After(3 * time.Second):
+			t.Fatal("server did not start in time")
+			return "", nil, nil
+		}
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	addr1, done1, errBuf1 := start(ctx1)
+	req, err := http.NewRequest(http.MethodPut, "http://"+addr1+"/v1/keys/hello", strings.NewReader(`{"value":"world"}`))
+	if err != nil {
+		cancel1()
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancel1()
+		t.Fatalf("PUT: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		cancel1()
+		t.Fatalf("PUT status = %d, want 201", resp.StatusCode)
+	}
+	cancel1()
+	if code := <-done1; code != 0 {
+		t.Fatalf("first run code = %d, want 0 (stderr: %s)", code, errBuf1.String())
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	addr2, done2, errBuf2 := start(ctx2)
+	resp, err = http.Get("http://" + addr2 + "/v1/keys/hello")
+	if err != nil {
+		cancel2()
+		t.Fatalf("GET: %v", err)
+	}
+	var got item
+	err = json.NewDecoder(resp.Body).Decode(&got)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK || got.Value != "world" {
+		cancel2()
+		t.Fatalf("GET status=%d item=%+v err=%v", resp.StatusCode, got, err)
+	}
+	cancel2()
+	if code := <-done2; code != 0 {
+		t.Fatalf("second run code = %d, want 0 (stderr: %s)", code, errBuf2.String())
 	}
 }
