@@ -39,6 +39,14 @@ Options:
 curl http://localhost:8080/healthz
 ```
 
+### Metrics
+
+```sh
+curl http://localhost:8080/metrics
+```
+
+Exports `kv_requests_total`, `kv_errors_total` and `kv_keys` in Prometheus text format.
+
 ### Set a key
 
 ```sh

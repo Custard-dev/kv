@@ -64,6 +64,45 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+func TestMetrics(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := newFakeClock(base)
+	srv := newServer(newStore(10, clk.Now), nil, 1024)
+
+	if rec := doRequest(srv, http.MethodPut, "/v1/keys/a", `{"value":"1"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT a status = %d, want 201", rec.Code)
+	}
+	if rec := doRequest(srv, http.MethodPut, "/v1/keys/b", `{"value":"2","ttl":"5s"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT b status = %d, want 201", rec.Code)
+	}
+	clk.Advance(10 * time.Second)
+
+	h := srv.middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	}))
+	if rec := doRequest(h, http.MethodGet, "/boom", ""); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("panic status = %d, want 500", rec.Code)
+	}
+
+	rec := doRequest(srv, http.MethodGet, "/metrics", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("Content-Type = %q, want text/plain", ct)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"kv_requests_total 3\n",
+		"kv_errors_total 1\n",
+		"kv_keys 1\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("metrics body missing %q:\n%s", want, body)
+		}
+	}
+}
+
 func TestCRUD(t *testing.T) {
 	srv := newServer(newStore(10, nil), nil, 1024)
 

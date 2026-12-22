@@ -136,6 +136,21 @@ func (s *store) Keys(prefix string) []string {
 	return keys
 }
 
+func (s *store) Len() int {
+	now := s.now()
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	n := 0
+	for _, e := range s.items {
+		if !e.expired(now) {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *store) PurgeExpired() int {
 	now := s.now()
 	s.mu.Lock()

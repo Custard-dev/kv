@@ -3,20 +3,24 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 const maxKeyBytes = 256
 
 type server struct {
-	store   *store
-	logger  *slog.Logger
-	maxBody int64
-	handler http.Handler
+	store    *store
+	logger   *slog.Logger
+	maxBody  int64
+	handler  http.Handler
+	requests atomic.Int64
+	errors   atomic.Int64
 }
 
 func newServer(st *store, logger *slog.Logger, maxBody int64) *server {
@@ -31,6 +35,7 @@ func newServer(st *store, logger *slog.Logger, maxBody int64) *server {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/keys", s.handleList)
 	mux.HandleFunc("GET /v1/keys/{key}", s.handleGet)
 	mux.HandleFunc("PUT /v1/keys/{key}", s.handlePut)
@@ -46,6 +51,25 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w,
+		"# HELP kv_requests_total Total number of HTTP requests.\n"+
+			"# TYPE kv_requests_total counter\n"+
+			"kv_requests_total %d\n"+
+			"# HELP kv_errors_total Total number of HTTP 5xx responses.\n"+
+			"# TYPE kv_errors_total counter\n"+
+			"kv_errors_total %d\n"+
+			"# HELP kv_keys Current number of non-expired keys.\n"+
+			"# TYPE kv_keys gauge\n"+
+			"kv_keys %d\n",
+		s.requests.Load(),
+		s.errors.Load(),
+		s.store.Len(),
+	)
 }
 
 func (s *server) handleList(w http.ResponseWriter, r *http.Request) {
@@ -199,6 +223,10 @@ func (s *server) middleware(next http.Handler) http.Handler {
 			}
 			if sw.status == 0 {
 				sw.status = http.StatusOK
+			}
+			s.requests.Add(1)
+			if sw.status >= http.StatusInternalServerError {
+				s.errors.Add(1)
 			}
 			s.logger.Info("request",
 				"method", r.Method,
