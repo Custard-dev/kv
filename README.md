@@ -12,6 +12,13 @@ go run .
 
 Prebuilt binaries are on [Releases](https://github.com/Custard-dev/kv/releases).
 
+Or with Docker:
+
+```sh
+docker build -t kv .
+docker run --rm -p 8080:8080 kv
+```
+
 Options:
 
 | Flag | Default | Description |
